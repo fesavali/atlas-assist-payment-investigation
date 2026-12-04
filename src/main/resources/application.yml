@@ -1,0 +1,40 @@
+spring:
+  application:
+    name: atlas-assist
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/atlas}
+    username: ${DB_USER:atlas}
+    password: ${DB_PASSWORD:atlas}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+  flyway:
+    enabled: true
+
+server:
+  error:
+    include-message: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+atlas:
+  security:
+    # Two predefined bearer tokens, each bound to one tenant. Override via env in any real deployment.
+    tokens:
+      - token: ${ATLAS_TOKEN_ALPHA:atlas-demo-token-alpha}
+        tenant-id: tenant-alpha
+      - token: ${ATLAS_TOKEN_BRAVO:atlas-demo-token-bravo}
+        tenant-id: tenant-bravo
+  notifications:
+    # Flip to true to see the "case saved, notification failed" path end to end.
+    simulate-failure: ${ATLAS_NOTIFY_FAIL:false}
