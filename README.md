@@ -85,6 +85,7 @@ curl -s -X POST localhost:8080/api/payment-investigations \
   -d '{"accountNumber":"ACC-1001","paymentReference":"REF-1002"}'
 
 # create a case from that investigation (use the investigationId from the response above)
+# can test and replay indepotency here
 curl -s -i -X POST localhost:8080/api/support-cases \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -H "Idempotency-Key: demo-key-0001" \
