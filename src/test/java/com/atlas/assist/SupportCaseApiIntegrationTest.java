@@ -1,7 +1,9 @@
 package com.atlas.assist;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -26,13 +28,16 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.HttpHeaders;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.web.servlet.MvcResult;
 
 class SupportCaseApiIntegrationTest extends ApiTestSupport {
@@ -46,10 +51,29 @@ class SupportCaseApiIntegrationTest extends ApiTestSupport {
     @Autowired
     PaymentInvestigationRepository investigations;
 
+    @Autowired
+    @Qualifier("notificationExecutor")
+    ThreadPoolTaskExecutor notificationExecutor;
+
     @BeforeEach
     void cleanDatabase() {
         cases.deleteAll();
         investigations.deleteAll();
+    }
+
+    /** Let in-flight async notifications finish so they cannot leak into the next test's mock. */
+    @AfterEach
+    void drainNotifications() {
+        await().atMost(5, TimeUnit.SECONDS).until(() ->
+                notificationExecutor.getThreadPoolExecutor().getQueue().isEmpty()
+                        && notificationExecutor.getActiveCount() == 0);
+    }
+
+    private void awaitNotificationStatus(String caseId, String expected) {
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
+                mvc.perform(get("/api/support-cases/" + caseId).header(HttpHeaders.AUTHORIZATION, ALPHA))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.notificationStatus").value(expected)));
     }
 
     // ---- creation and idempotency -------------------------------------------------------------
@@ -58,13 +82,17 @@ class SupportCaseApiIntegrationTest extends ApiTestSupport {
     void createsCaseFromEligibleInvestigation() throws Exception {
         UUID inv = investigationId(ALPHA, "ACC-1001", "REF-1002");
 
-        createCase(ALPHA, "key-create-0001", inv, "Customer paid at 10:02")
+        String body = createCase(ALPHA, "key-create-0001", inv, "Customer paid at 10:02")
                 .andExpect(status().isCreated())
                 .andExpect(header().exists("Location"))
                 .andExpect(jsonPath("$.caseType").value("TOKEN_MISSING_REVIEW"))
                 .andExpect(jsonPath("$.status").value("OPEN"))
                 .andExpect(jsonPath("$.accountNumber").value("ACC-1001"))
-                .andExpect(jsonPath("$.notificationStatus").value("SENT"));
+                // the notification is sent asynchronously, so the response always says PENDING
+                .andExpect(jsonPath("$.notificationStatus").value("PENDING"))
+                .andReturn().getResponse().getContentAsString();
+
+        awaitNotificationStatus(json.readTree(body).get("id").asText(), "SENT");
     }
 
     @Test
@@ -80,7 +108,7 @@ class SupportCaseApiIntegrationTest extends ApiTestSupport {
 
         assertThat(json.readTree(second).get("id")).isEqualTo(json.readTree(first).get("id"));
         assertThat(cases.count()).isEqualTo(1);
-        verify(notifier, times(1)).notifyCaseCreated(any());
+        verify(notifier, after(500).times(1)).notifyCaseCreated(any());
     }
 
     @Test
@@ -142,7 +170,7 @@ class SupportCaseApiIntegrationTest extends ApiTestSupport {
         assertThat(created).isEqualTo(1);
         assertThat(ids).hasSize(1);
         assertThat(cases.count()).isEqualTo(1);
-        verify(notifier, times(1)).notifyCaseCreated(any());
+        verify(notifier, after(500).times(1)).notifyCaseCreated(any());
     }
 
     // ---- eligibility and validation -----------------------------------------------------------
@@ -224,18 +252,19 @@ class SupportCaseApiIntegrationTest extends ApiTestSupport {
 
         String body = createCase(ALPHA, "key-notify-fail-1", inv, null)
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.notificationStatus").value("FAILED"))
+                .andExpect(jsonPath("$.notificationStatus").value("PENDING"))
                 .andReturn().getResponse().getContentAsString();
         String caseId = json.readTree(body).get("id").asText();
 
-        mvc.perform(get("/api/support-cases/" + caseId).header(HttpHeaders.AUTHORIZATION, ALPHA))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.notificationStatus").value("FAILED"));
+        // the failure surfaces later, on the stored case, and never affects the request
+        awaitNotificationStatus(caseId, "FAILED");
         assertThat(cases.count()).isEqualTo(1);
 
         // a retry replays the stored case and does not re-trigger the notification
-        createCase(ALPHA, "key-notify-fail-1", inv, null).andExpect(status().isOk());
-        verify(notifier, times(1)).notifyCaseCreated(any());
+        createCase(ALPHA, "key-notify-fail-1", inv, null)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.notificationStatus").value("FAILED"));
+        verify(notifier, after(300).times(1)).notifyCaseCreated(any());
     }
 
     // ---- retrieval and pagination -------------------------------------------------------------

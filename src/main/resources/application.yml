@@ -37,4 +37,4 @@ atlas:
         tenant-id: tenant-bravo
   notifications:
     # Flip to true to see the "case saved, notification failed" path end to end.
-    simulate-failure: ${ATLAS_NOTIFY_FAIL:false}
+    simulate-failure: ${ATLAS_NOTIFY_FAIL:false} 

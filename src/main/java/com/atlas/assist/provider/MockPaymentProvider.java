@@ -34,7 +34,7 @@ public class MockPaymentProvider implements PaymentProvider {
         put("tenant-bravo", "ACC-2001", "REF-1001", new Scripted(ProviderResult.of(PaymentOutcome.PENDING), false));
         put("tenant-bravo", "ACC-2001", "REF-3001", new Scripted(ProviderResult.applied("TOK-BRAVO-90311842"), false));
         put("tenant-bravo", "ACC-2002", "REF-3002", new Scripted(ProviderResult.applied(null), false));
-    }
+    } 
 
     @Override
     public ProviderResult lookup(String tenantId, String accountNumber, String paymentReference) {

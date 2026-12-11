@@ -1,11 +1,9 @@
 package com.atlas.assist.service;
 
-import com.atlas.assist.domain.NotificationStatus;
 import com.atlas.assist.domain.PaymentInvestigation;
 import com.atlas.assist.domain.SupportCase;
 import com.atlas.assist.error.ApiException;
-import com.atlas.assist.notification.CaseNotification;
-import com.atlas.assist.notification.CaseNotifier;
+import com.atlas.assist.notification.CaseNotificationDispatcher;
 import com.atlas.assist.repository.PaymentInvestigationRepository;
 import com.atlas.assist.repository.SupportCaseRepository;
 import com.atlas.assist.util.Inputs;
@@ -38,23 +36,24 @@ public class SupportCaseService {
 
     private final PaymentInvestigationRepository investigations;
     private final SupportCaseRepository cases;
-    private final CaseNotifier notifier;
+    private final CaseNotificationDispatcher dispatcher;
     private final TransactionTemplate tx;
 
     public SupportCaseService(PaymentInvestigationRepository investigations,
                               SupportCaseRepository cases,
-                              CaseNotifier notifier,
+                              CaseNotificationDispatcher dispatcher,
                               PlatformTransactionManager transactionManager) {
         this.investigations = investigations;
         this.cases = cases;
-        this.notifier = notifier;
+        this.dispatcher = dispatcher;
         this.tx = new TransactionTemplate(transactionManager);
     }
 
     /**
      * Idempotent create. The unique constraints in the database are the source of truth, so two
      * concurrent requests cannot both win; the loser re-reads and replays the winner's case.
-     * Not @Transactional as a whole: the insert commits first, then notification runs outside it.
+     * Not @Transactional as a whole: the insert commits first, then notification is dispatched
+     * asynchronously and the response reports notificationStatus PENDING.
      */
     public CreateResult create(String tenantId, String rawIdempotencyKey, CreateCaseRequest request) {
         String key = Inputs.idempotencyKey(rawIdempotencyKey);
@@ -84,10 +83,9 @@ public class SupportCaseService {
             return resolveRace(tenantId, key, hash, investigation.getId());
         }
 
-        NotificationStatus notification = notifyAfterCommit(created);
-        created.markNotification(notification);
+        scheduleNotification(created);
         log.info("Case created id={} tenant={} type={} notification={}",
-                created.getId(), tenantId, created.getCaseType(), notification);
+                created.getId(), tenantId, created.getCaseType(), created.getNotificationStatus());
         return new CreateResult(SupportCaseResponse.from(created), true);
     }
 
@@ -125,27 +123,17 @@ public class SupportCaseService {
         throw new IllegalStateException("Constraint violation not explained by a known unique key");
     }
 
-    /** A failing notification never fails or rolls back the case; the status records what happened. */
-    private NotificationStatus notifyAfterCommit(SupportCase created) {
-        NotificationStatus status;
+    /**
+     * Hands the notification to the async dispatcher after the case has committed. The response
+     * reports PENDING; the dispatcher later records SENT or FAILED. If the executor rejects the
+     * task, the case simply stays PENDING (a sweeper could pick those up) and the request succeeds.
+     */
+    private void scheduleNotification(SupportCase created) {
         try {
-            notifier.notifyCaseCreated(
-                    new CaseNotification(created.getId(), created.getTenantId(), created.getCaseType()));
-            status = NotificationStatus.SENT;
+            dispatcher.dispatch(created.getId(), created.getTenantId(), created.getCaseType());
         } catch (RuntimeException e) {
-            log.warn("Case notification failed caseId={} reason={}", created.getId(), e.getClass().getSimpleName());
-            status = NotificationStatus.FAILED;
-        }
-        persistNotificationStatus(created, status);
-        return status;
-    }
-
-    private void persistNotificationStatus(SupportCase created, NotificationStatus status) {
-        try {
-            tx.executeWithoutResult(s ->
-                    cases.updateNotificationStatus(created.getId(), created.getTenantId(), status));
-        } catch (RuntimeException e) {
-            log.warn("Could not persist notification status caseId={}", created.getId());
+            log.warn("Could not schedule notification caseId={} reason={}",
+                    created.getId(), e.getClass().getSimpleName());
         }
     }
 

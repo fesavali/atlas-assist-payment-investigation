@@ -34,7 +34,7 @@ public final class InvestigationPolicy {
                             + "can be created.", false);
             case PROVIDER_UNAVAILABLE -> providerUnavailable();
         };
-    }
+    } 
 
     public static Decision providerUnavailable() {
         return new Decision(PaymentOutcome.PROVIDER_UNAVAILABLE, InvestigationAction.RETRY_LATER, null,
